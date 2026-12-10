@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 20
+          cache: yarn
+
+      - name: Install
+        run: yarn install --frozen-lockfile
+
+      - name: Type-check and build
+        run: yarn build
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build --build-arg TMDB_V3_API_KEY=ci-placeholder -t netflix:ci .
+
+      - name: Smoke test
+        run: |
+          docker run -d --name web -p 8081:80 netflix:ci
+          sleep 3
+          curl -fsS http://localhost:8081/ | grep -q '<div id="root">'
+          # a client-side route must return the app, not a 404
+          curl -fsS http://localhost:8081/browse | grep -q '<div id="root">'
+
+      - name: Trivy image scan (report only)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 netflix:ci
