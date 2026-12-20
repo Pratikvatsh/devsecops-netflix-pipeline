@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Pratikvatsh/devsecops-netflix-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/Pratikvatsh/devsecops-netflix-pipeline/actions/workflows/ci.yml)
 
-A Jenkins pipeline that takes a React app from a Git push to a running Kubernetes deployment, with security checks at each step: SonarQube for code quality, OWASP Dependency-Check and Trivy for vulnerable packages, and Trivy again on the finished Docker image. Prometheus and Grafana watch the Jenkins server and the cluster.
+I adapted an existing React movie browser to practise building, scanning and deploying a container. My changes include a [Jenkins pipeline](Jenkinsfile), an [nginx configuration](nginx/default.conf) for page refreshes on nested routes, and [Kubernetes probes](Kubernetes/deployment.yml) for readiness and liveness checks. [Project origins and contributions](#credits)
 
 The app being shipped is a Netflix-style movie browser (React 18, TypeScript, MUI, Redux Toolkit, Vite) that pulls its catalogue from the TMDB API.
 
@@ -31,7 +31,7 @@ The [Jenkinsfile](Jenkinsfile) runs these in order:
 | Deploy to container | Docker | Replaces the previous container on port 8081 |
 | Deploy to Kubernetes | kubectl | Applies the manifests, rolls the deployment to the new tag and waits for it |
 
-The Trivy reports are archived on every build and can be emailed by setting the `NOTIFY_EMAIL` parameter. The TMDB key and the registry login come from Jenkins credentials, so no secret lives in the repository.
+Jenkins archives the Trivy reports and can email them via `NOTIFY_EMAIL`. The SonarQube gate and Trivy findings are advisory. Jenkins stores the registry credentials and TMDB key outside Git. Vite embeds the TMDB key in the browser bundle, so anyone using the app can read it.
 
 ## Repository layout
 
@@ -57,26 +57,21 @@ yarn install --frozen-lockfile
 yarn dev                    # http://localhost:5173
 ```
 
-Or in Docker:
+To run in Docker, use the same `.env` file. Both scripts replace any existing container named `netflix`.
 
 ```bash
-./scripts/build-and-run-docker.sh <your-tmdb-key>     # http://localhost:8081
+bash scripts/build-and-run-docker.sh     # http://localhost:8081
 ```
 
-On Windows, `.\scripts\build-and-run-docker.ps1 -ApiKey <your-tmdb-key>` does the same.
+On Windows, `.\scripts\build-and-run-docker.ps1` does the same.
 
 ## Deploy the full pipeline
 
-1. Start an Ubuntu 22.04 EC2 instance (t2.large or bigger; SonarQube needs the memory) and open ports 8080, 9000 and 8081.
-2. Run `scripts/setup-ec2.sh` on it.
-3. In Jenkins, install the Eclipse Temurin, SonarQube Scanner, NodeJS, OWASP Dependency-Check, Docker Pipeline, Kubernetes CLI and Email Extension plugins, and add the tools and credentials listed at the top of the [Jenkinsfile](Jenkinsfile).
-4. Create a Pipeline job that reads the Jenkinsfile from this repository and run it.
-
-[docs/setup-guide.md](docs/setup-guide.md) covers each step with commands, plus Prometheus, Grafana, EKS and ArgoCD.
+The [setup guide](docs/setup-guide.md) covers the EC2 host, Jenkins tools, credentials and deployment steps, with optional monitoring and Argo CD notes. Set `DOCKERHUB_USER` to your own registry namespace before running Jenkins.
 
 ## CI on GitHub
 
-[GitHub Actions](.github/workflows/ci.yml) runs on every push: a frozen-lockfile install, the TypeScript and Vite build, a Docker image build, and a Trivy scan of that image for HIGH and CRITICAL vulnerabilities (reported, not blocking), using the official Trivy container.
+[GitHub Actions](.github/workflows/ci.yml) installs the locked dependencies, checks TypeScript, builds the app, starts a Docker image with a placeholder TMDB key and checks the web server. Trivy reports high and critical vulnerabilities with available fixes. The Jenkins deployment runs separately and requires a configured registry and cluster.
 
 ## Credits
 
