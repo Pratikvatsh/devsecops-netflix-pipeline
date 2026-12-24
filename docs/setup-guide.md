@@ -36,18 +36,18 @@ Create the following credentials for the job.
 | --- | --- | --- |
 | `Sonar-token` | Secret text | SonarQube analysis and quality gate |
 | `docker` | Username with password | Docker Hub username and access token |
-| `tmdb-api-key` | Secret text | TMDB v3 key embedded in the public Vite client at build time |
+| `tmdb-read-token` | Secret text | TMDB API Read Access Token for the local Docker container at runtime |
 | `k8s` | Secret file | Kubeconfig for the target deployment and service |
 
 Configure the SonarQube server as `sonar-server` with `Sonar-token`. Set its webhook to the Jenkins URL followed by `/sonarqube-webhook/` so the quality gate can report back.
 
 ## Phase 3. Run and verify the deployment
 
-1. Choose an existing Kubernetes cluster and namespace for the `k8s` credential. Review the [Deployment](../Kubernetes/deployment.yml) and [NodePort Service](../Kubernetes/service.yml) before running the job.
-2. Create a Jenkins Pipeline job using **Pipeline script from SCM**, branch `main`, script path `Jenkinsfile`. Check `GIT_URL` and set `DOCKERHUB_USER` to your own Docker Hub namespace before the first deployment.
+1. Choose an existing Kubernetes cluster and namespace for the `k8s` credential. Provision a Kubernetes Secret named `tmdb` with key `read-token` in that namespace via your secret manager. Use a TMDB API Read Access Token. Restart the pods after rotation. Review the [Deployment](../Kubernetes/deployment.yml) and [NodePort Service](../Kubernetes/service.yml) before running the job.
+2. Create a Jenkins Pipeline job using **Pipeline script from SCM**, branch `main`, script path `Jenkinsfile`. Use a trusted revision and set `DOCKERHUB_USER` to your own Docker Hub namespace before the first deployment.
 3. Run the job. It uses `yarn install --frozen-lockfile`, builds the [Docker image](../Dockerfile), pushes the build number and `latest` tags, then replaces the local `netflix` container on port 8081.
-4. Check the archived Trivy reports and SonarQube result. Findings are advisory in this pipeline.
-5. Confirm that Jenkins set the image to the build-number tag and that the rollout succeeded. Run these checks with the same cluster and namespace as Jenkins.
+4. Check the archived Trivy reports and SonarQube result. A failed or timed-out SonarQube gate, a detected secret, a failed container test or a fixable high or critical runtime vulnerability blocks publication. Filesystem vulnerability and configuration reports are advisory.
+5. Confirm that Jenkins rendered the build-number tag before applying the deployment and that the rollout succeeded. Run these checks with the same cluster and namespace as Jenkins.
 
 ```bash
 kubectl rollout status deployment/netflix-app --timeout=120s

@@ -16,8 +16,14 @@ spec:
     spec:
       containers:
       - name: netflix-app
-        # The Jenkins pipeline sets the exact build tag with `kubectl set image`.
+        # Jenkins renders the build tag before applying this manifest.
         image: pratikvatsh/netflix:latest
+        env:
+        - name: TMDB_READ_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: tmdb
+              key: read-token
         ports:
         - containerPort: 80
         resources:

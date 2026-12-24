@@ -2,9 +2,14 @@
 // Jenkins needs: JDK tool 'jdk17', NodeJS tool 'node20', SonarQube scanner tool 'sonar-scanner',
 // SonarQube server 'sonar-server', OWASP Dependency-Check tool 'DP-Check', and these credentials:
 //   Sonar-token (secret text), docker (Docker Hub username/password),
-//   tmdb-api-key (secret text), k8s (kubeconfig file).
+//   tmdb-read-token (secret text for the local container), k8s (kubeconfig file).
 pipeline {
     agent any
+
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
 
     tools {
         jdk 'jdk17'
@@ -12,7 +17,6 @@ pipeline {
     }
 
     parameters {
-        string(name: 'GIT_URL', defaultValue: 'https://github.com/Pratikvatsh/devsecops-netflix-pipeline.git', description: 'Repository to build')
         string(name: 'DOCKERHUB_USER', defaultValue: 'pratikvatsh', description: 'Docker Hub account the image is pushed to')
         string(name: 'NOTIFY_EMAIL', defaultValue: '', description: 'Address for the build report (leave empty to skip)')
     }
@@ -31,7 +35,7 @@ pipeline {
 
         stage('Checkout') {
             steps {
-                git branch: 'main', url: "${params.GIT_URL}"
+                checkout scm
             }
         }
 
@@ -46,8 +50,8 @@ pipeline {
 
         stage('Quality gate') {
             steps {
-                script {
-                    waitForQualityGate abortPipeline: false, credentialsId: 'Sonar-token'
+                timeout(time: 10, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true, credentialsId: 'Sonar-token'
                 }
             }
         }
@@ -67,35 +71,42 @@ pipeline {
 
         stage('Trivy filesystem scan') {
             steps {
-                sh 'trivy fs --scanners vuln,secret,misconfig . > trivyfs.txt'
+                sh 'trivy fs --scanners vuln,misconfig . > trivyfs.txt'
+                sh 'trivy fs --scanners secret --exit-code 1 .'
             }
         }
 
-        stage('Docker build and push') {
+        stage('Build candidate') {
             steps {
-                withCredentials([string(credentialsId: 'tmdb-api-key', variable: 'TMDB_KEY')]) {
-                    script {
-                        withDockerRegistry(credentialsId: 'docker', toolName: 'docker') {
-                            sh 'docker build --build-arg TMDB_V3_API_KEY="$TMDB_KEY" -t "$IMAGE:$BUILD_NUMBER" -t "$IMAGE:latest" .'
-                            sh 'docker push "$IMAGE:$BUILD_NUMBER"'
-                            sh 'docker push "$IMAGE:latest"'
-                        }
+                sh 'docker build --pull -t "$IMAGE:$BUILD_NUMBER" .'
+                sh 'bash scripts/test-container.sh "$IMAGE:$BUILD_NUMBER"'
+            }
+        }
+
+        stage('Trivy image gate') {
+            steps {
+                sh 'trivy image --image-src docker --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --exit-code 1 "$IMAGE:$BUILD_NUMBER" > trivyimage.txt'
+            }
+        }
+
+        stage('Publish checked image') {
+            steps {
+                script {
+                    withDockerRegistry(credentialsId: 'docker', toolName: 'docker') {
+                        sh 'docker push "$IMAGE:$BUILD_NUMBER"'
+                        sh 'docker tag "$IMAGE:$BUILD_NUMBER" "$IMAGE:latest"'
+                        sh 'docker push "$IMAGE:latest"'
                     }
                 }
             }
         }
 
-        stage('Trivy image scan') {
-            steps {
-                sh 'trivy image "$IMAGE:$BUILD_NUMBER" > trivyimage.txt'
-            }
-        }
-
         stage('Deploy to container') {
             steps {
-                // replace the previous run's container so port 8081 is free
-                sh 'docker rm -f netflix || true'
-                sh 'docker run -d --name netflix -p 8081:80 "$IMAGE:$BUILD_NUMBER"'
+                withCredentials([string(credentialsId: 'tmdb-read-token', variable: 'TMDB_READ_TOKEN')]) {
+                    sh 'docker rm -f netflix || true'
+                    sh 'docker run -d --name netflix -e TMDB_READ_TOKEN -p 8081:80 "$IMAGE:$BUILD_NUMBER"'
+                }
             }
         }
 
@@ -103,9 +114,9 @@ pipeline {
             steps {
                 dir('Kubernetes') {
                     withKubeConfig(credentialsId: 'k8s') {
-                        sh 'kubectl apply -f deployment.yml'
+                        sh 'kubectl set image -f deployment.yml --local netflix-app="$IMAGE:$BUILD_NUMBER" -o yaml > candidate.yaml'
+                        sh 'kubectl apply -f candidate.yaml'
                         sh 'kubectl apply -f service.yml'
-                        sh 'kubectl set image deployment/netflix-app netflix-app="$IMAGE:$BUILD_NUMBER"'
                         sh 'kubectl rollout status deployment/netflix-app --timeout=120s'
                     }
                 }
@@ -118,7 +129,7 @@ pipeline {
             archiveArtifacts artifacts: 'trivyfs.txt,trivyimage.txt', allowEmptyArchive: true
             script {
                 if (params.NOTIFY_EMAIL?.trim()) {
-                    emailext attachLog: true,
+                    emailext attachLog: false,
                         subject: "${env.JOB_NAME} #${env.BUILD_NUMBER}: ${currentBuild.currentResult}",
                         body: "Project: ${env.JOB_NAME}<br/>Build: ${env.BUILD_NUMBER}<br/>URL: ${env.BUILD_URL}<br/>",
                         to: params.NOTIFY_EMAIL,

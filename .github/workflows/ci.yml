@@ -30,17 +30,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Build image
-        run: docker build --build-arg TMDB_V3_API_KEY=ci-placeholder -t netflix:ci .
+      - name: Build without catalogue credentials
+        run: docker build --pull -t netflix:ci .
 
-      - name: Smoke test
-        run: |
-          docker run -d --name web -p 8081:80 netflix:ci
-          sleep 3
-          curl -fsS http://localhost:8081/ | grep -q '<div id="root">'
-          # a client-side route must return the app, not a 404
-          curl -fsS http://localhost:8081/browse | grep -q '<div id="root">'
+      - name: Test the web app and mock TMDB proxy
+        run: bash scripts/test-container.sh netflix:ci
 
-      - name: Trivy image scan (report only)
+      - name: Reject fixable high and critical runtime vulnerabilities
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 netflix:ci
+          docker save -o "$RUNNER_TEMP/image.tar" netflix:ci
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" aquasec/trivy:0.77.0 image \
+            --input /image.tar --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
